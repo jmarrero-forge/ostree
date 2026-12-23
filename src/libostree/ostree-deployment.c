@@ -216,6 +216,17 @@ _ostree_deployment_set_bootcsum (OstreeDeployment *self, const char *bootcsum)
   self->bootcsum = g_strdup (bootcsum);
 }
 
+/* Return the name of the directory below /boot/ostree which holds the kernel
+ * of this deployment. Deployments with the same kernel only share it if they're
+ * also in the same stateroot, so look up these directories by this name and not
+ * by the bootcsum alone.
+ */
+char *
+_ostree_deployment_get_bootdir_name (OstreeDeployment *self)
+{
+  return g_strdup_printf ("%s-%s", self->osname, self->bootcsum);
+}
+
 void
 _ostree_deployment_set_overlay_initrds (OstreeDeployment *self, char **overlay_initrds)
 {

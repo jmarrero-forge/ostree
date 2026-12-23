@@ -24,7 +24,7 @@ set -euo pipefail
 # Exports OSTREE_SYSROOT so --sysroot not needed.
 setup_os_repository "archive" "syslinux"
 
-echo "1..1"
+echo "1..2"
 
 ${CMD_PREFIX} ostree --repo=sysroot/ostree/repo pull-local --remote=testos testos-repo testos/buildmain/x86_64-runtime
 rev=$(${CMD_PREFIX} ostree --repo=sysroot/ostree/repo rev-parse testos/buildmain/x86_64-runtime)
@@ -35,3 +35,25 @@ ${CMD_PREFIX} ostree --repo=sysroot/ostree/repo refs > refs.txt
 assert_not_file_has_content refs.txt '^ostree/'
 
 echo "ok deploy + undeploy repo prune"
+
+# Two stateroots with the same kernel each have their own copy of it in /boot.
+# The second name extends the first, as a stateroot name may contain dashes.
+${CMD_PREFIX} ostree admin os-init testos-other
+for os in testos testos-other; do
+    ${CMD_PREFIX} ostree admin deploy --os=${os} testos:testos/buildmain/x86_64-runtime
+done
+ls sysroot/boot/ostree > bootdirs.txt
+assert_streq "$(wc -l < bootdirs.txt)" 2
+bootcsum=$(sed -ne 's/^testos-other-//p' bootdirs.txt)
+assert_has_dir sysroot/boot/ostree/testos-${bootcsum}
+(cd sysroot/boot/ostree/testos-${bootcsum} && sha256sum *) > kernel-files.txt
+assert_file_has_content kernel-files.txt vmlinuz
+assert_file_has_content kernel-files.txt initramfs
+
+# Undeploying one of them only removes its own copy
+${CMD_PREFIX} ostree admin undeploy 0
+assert_streq "$(ls sysroot/boot/ostree)" "testos-${bootcsum}"
+(cd sysroot/boot/ostree/testos-${bootcsum} && sha256sum -c) < kernel-files.txt
+$(dirname $0)/bootloader-entries-crosscheck.py sysroot syslinux
+
+echo "ok undeploy with kernel shared between stateroots"

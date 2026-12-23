@@ -1858,7 +1858,8 @@ install_deployment_kernel (OstreeSysroot *sysroot, int new_bootversion,
 
   const char *osname = ostree_deployment_get_osname (deployment);
   const char *bootcsum = ostree_deployment_get_bootcsum (deployment);
-  g_autofree char *bootcsumdir = g_strdup_printf ("ostree/%s-%s", osname, bootcsum);
+  g_autofree char *bootdir_name = _ostree_deployment_get_bootdir_name (deployment);
+  g_autofree char *bootcsumdir = g_build_filename ("ostree", bootdir_name, NULL);
   g_autofree char *bootconfdir = g_strdup_printf ("loader.%d/entries", new_bootversion);
 
   if (!glnx_shutil_mkdir_p_at (sysroot->boot_fd, bootcsumdir, 0775, cancellable, error))
