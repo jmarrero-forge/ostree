@@ -11,7 +11,7 @@
 //! or `just integration-container` (bcvk direct). These tests always
 //! run as root inside the VM.
 
-use anyhow::{ensure, Result};
+use anyhow::{anyhow, ensure, Result};
 use xshell::{cmd, Shell};
 
 use crate::integration_test;
@@ -210,6 +210,57 @@ booted_test!(privileged_verify_boot_path_not_required, {
     ensure!(
         !entries.is_empty(),
         "{karg} not found in /boot/loader/entries; was it written to the tmpfs?"
+    );
+    Ok(())
+});
+
+// A stateroot needs its own copy of the kernel in /boot, even if another one
+// already has the same kernel there. The space check before a deploy has to
+// account for that.
+booted_test!(privileged_verify_boot_space_other_stateroot, {
+    let sh = Shell::new()?;
+    let deploydir = cmd!(sh, "ostree admin --print-current-dir").read()?;
+    let commit = std::path::Path::new(deploydir.trim())
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.split_once('.'))
+        .map(|(commit, _serial)| commit)
+        .ok_or_else(|| anyhow!("unexpected deployment directory: {deploydir}"))?;
+    let start = cmd!(sh, "date +%s").read()?;
+
+    // The check only runs if /boot is a separate filesystem. So in a new mount
+    // namespace, replace it with a tmpfs that has no room for another kernel.
+    // The deploy then fails before it touches the bootloader configuration or
+    // the bootlinks, which leaves the running system as it was.
+    let tmp = tempfile::tempdir()?;
+    let bootfs = tmp.path();
+    let script = format!(
+        "set -eu
+         used=$(du -s --block-size=1 /boot | cut -f1)
+         mount -t tmpfs -o size=$((used + 8 * 1024 * 1024)) tmpfs {bootfs}
+         cp -a /boot/. {bootfs}
+         mount --bind {bootfs} /sysroot/boot
+         mount --bind {bootfs} /boot
+         ostree admin os-init bootspacetest
+         LC_ALL=C ostree admin deploy --os=bootspacetest {commit}",
+        bootfs = bootfs.display()
+    );
+    let result = cmd!(sh, "unshare -m --propagation private sh -c {script}")
+        .ignore_status()
+        .output()?;
+    // Drop the deployment directory that was left behind
+    cmd!(sh, "ostree admin cleanup").run()?;
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    ensure!(
+        !result.status.success() && stderr.contains("No space left on device"),
+        "expected the deploy to run out of space, got: {stderr}"
+    );
+
+    cmd!(sh, "journalctl --sync").run()?;
+    let log = cmd!(sh, "journalctl -q -t ostree -o cat --since=@{start}").read()?;
+    ensure!(
+        log.contains("bootfs requires additional space"),
+        "the space check did not count the new copy of the kernel: {log}"
     );
     Ok(())
 });

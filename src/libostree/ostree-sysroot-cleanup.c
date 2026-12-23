@@ -114,32 +114,6 @@ list_all_deployment_directories (OstreeSysroot *self, GPtrArray **out_deployment
 }
 
 gboolean
-_ostree_sysroot_parse_bootdir_name (const char *name, char **out_osname, char **out_csum)
-{
-  const char *lastdash;
-
-  if (out_osname)
-    *out_osname = NULL;
-  if (out_csum)
-    *out_csum = NULL;
-
-  lastdash = strrchr (name, '-');
-
-  if (!lastdash)
-    return FALSE;
-
-  if (!ostree_validate_checksum_string (lastdash + 1, NULL))
-    return FALSE;
-
-  if (out_osname)
-    *out_osname = g_strndup (name, lastdash - name);
-  if (out_csum)
-    *out_csum = g_strdup (lastdash + 1);
-
-  return TRUE;
-}
-
-gboolean
 _ostree_sysroot_list_all_boot_directories (OstreeSysroot *self, char ***out_bootdirs,
                                            GCancellable *cancellable, GError **error)
 {
@@ -167,7 +141,8 @@ _ostree_sysroot_list_all_boot_directories (OstreeSysroot *self, char ***out_boot
       /* Only look at directories ending in -CHECKSUM; nothing else
        * should be in here, but let's be conservative.
        */
-      if (!_ostree_sysroot_parse_bootdir_name (dent->d_name, NULL, NULL))
+      const char *lastdash = strrchr (dent->d_name, '-');
+      if (!lastdash || !ostree_validate_checksum_string (lastdash + 1, NULL))
         continue;
 
       g_ptr_array_add (ret_bootdirs, g_strdup (dent->d_name));

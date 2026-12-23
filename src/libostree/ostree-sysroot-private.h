@@ -198,8 +198,6 @@ gboolean _ostree_sysroot_cleanup_internal (OstreeSysroot *sysroot, gboolean prun
 gboolean _ostree_sysroot_cleanup_bootfs (OstreeSysroot *self, GCancellable *cancellable,
                                          GError **error);
 
-gboolean _ostree_sysroot_parse_bootdir_name (const char *name, char **out_osname, char **out_csum);
-
 gboolean _ostree_sysroot_list_all_boot_directories (OstreeSysroot *self, char ***out_bootdirs,
                                                     GCancellable *cancellable, GError **error);
 
