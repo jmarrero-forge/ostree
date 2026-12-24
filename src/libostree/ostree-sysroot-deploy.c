@@ -1858,7 +1858,8 @@ install_deployment_kernel (OstreeSysroot *sysroot, int new_bootversion,
 
   const char *osname = ostree_deployment_get_osname (deployment);
   const char *bootcsum = ostree_deployment_get_bootcsum (deployment);
-  g_autofree char *bootcsumdir = g_strdup_printf ("ostree/%s-%s", osname, bootcsum);
+  g_autofree char *bootdir_name = _ostree_deployment_get_bootdir_name (deployment);
+  g_autofree char *bootcsumdir = g_build_filename ("ostree", bootdir_name, NULL);
   g_autofree char *bootconfdir = g_strdup_printf ("loader.%d/entries", new_bootversion);
 
   if (!glnx_shutil_mkdir_p_at (sysroot->boot_fd, bootcsumdir, 0775, cancellable, error))
@@ -2624,12 +2625,13 @@ auto_early_prune_old_deployments (OstreeSysroot *self, GPtrArray *new_deployment
   if (!_ostree_sysroot_cleanup_bootfs (self, cancellable, error))
     return FALSE;
 
-  /* tracks all the bootcsums currently in /boot */
-  g_autoptr (GHashTable) current_bootcsums
+  /* tracks all the bootcsum dirs currently in /boot, by name; stateroots with
+   * the same bootcsum each have their own */
+  g_autoptr (GHashTable) current_bootdirs
       = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
 
-  /* tracks all the bootcsums of new_deployments */
-  g_autoptr (GHashTable) new_bootcsums
+  /* tracks all the bootcsum dirs of new_deployments */
+  g_autoptr (GHashTable) new_bootdirs
       = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
 
   /* get bootfs block size */
@@ -2644,10 +2646,6 @@ auto_early_prune_old_deployments (OstreeSysroot *self, GPtrArray *new_deployment
   for (char **it = bootdirs; it && *it; it++)
     {
       const char *bootdir = *it;
-
-      g_autofree char *bootcsum = NULL;
-      if (!_ostree_sysroot_parse_bootdir_name (bootdir, NULL, &bootcsum))
-        g_assert_not_reached (); /* checked in _ostree_sysroot_list_all_boot_directories() */
 
       guint64 bootdir_size;
       g_autofree char *ostree_bootdir = g_build_filename ("ostree", bootdir, NULL);
@@ -2672,23 +2670,22 @@ auto_early_prune_old_deployments (OstreeSysroot *self, GPtrArray *new_deployment
         }
 
       g_assert_cmpuint (bootdir_size, >, 0);
-      g_hash_table_insert (current_bootcsums, g_steal_pointer (&bootcsum),
-                           GUINT_TO_POINTER (bootdir_size));
+      g_hash_table_insert (current_bootdirs, g_strdup (bootdir), GUINT_TO_POINTER (bootdir_size));
     }
 
   /* total size of all bootcsums dirs that aren't already in /boot */
   guint64 net_new_bootcsum_dirs_total_size = 0;
 
-  /* now gather all the bootcsums of the new deployments */
+  /* now gather all the bootcsum dirs of the new deployments */
   for (guint i = 0; i < new_deployments->len; i++)
     {
       OstreeDeployment *deployment = new_deployments->pdata[i];
 
-      const char *bootcsum = ostree_deployment_get_bootcsum (deployment);
-      gpointer bootdir_sizep = g_hash_table_lookup (current_bootcsums, bootcsum);
+      g_autofree char *bootdir = _ostree_deployment_get_bootdir_name (deployment);
+      gpointer bootdir_sizep = g_hash_table_lookup (current_bootdirs, bootdir);
       if (bootdir_sizep != 0)
         {
-          g_hash_table_insert (new_bootcsums, g_strdup (bootcsum), bootdir_sizep);
+          g_hash_table_insert (new_bootdirs, g_steal_pointer (&bootdir), bootdir_sizep);
           continue;
         }
 
@@ -2707,9 +2704,10 @@ auto_early_prune_old_deployments (OstreeSysroot *self, GPtrArray *new_deployment
           return TRUE;
         }
 
-      g_hash_table_insert (new_bootcsums, g_strdup (bootcsum), GUINT_TO_POINTER (bootdir_size));
+      g_hash_table_insert (new_bootdirs, g_steal_pointer (&bootdir),
+                           GUINT_TO_POINTER (bootdir_size));
 
-      /* it wasn't in current_bootcsums; add */
+      /* it wasn't in current_bootdirs; add */
       net_new_bootcsum_dirs_total_size += bootdir_size;
     }
   g_autofree char *net_new_formatted = g_format_size (net_new_bootcsum_dirs_total_size);
@@ -2732,12 +2730,12 @@ auto_early_prune_old_deployments (OstreeSysroot *self, GPtrArray *new_deployment
 
   ot_journal_print (LOG_INFO, "bootfs requires additional space: %s", net_new_formatted);
   /* OK, we would fail if we tried to write the new bootdirs. Is it salvageable?
-   * First, calculate how much space we could save with the bootcsums scheduled
-   * for removal. */
+   * First, calculate how much space we could save with the bootcsum dirs
+   * scheduled for removal. */
   guint64 bootcsum_dirs_to_remove_total_size = 0;
-  GLNX_HASH_TABLE_FOREACH_KV (current_bootcsums, const char *, bootcsum, gpointer, sizep)
+  GLNX_HASH_TABLE_FOREACH_KV (current_bootdirs, const char *, bootdir, gpointer, sizep)
     {
-      if (!g_hash_table_contains (new_bootcsums, bootcsum))
+      if (!g_hash_table_contains (new_bootdirs, bootdir))
         bootcsum_dirs_to_remove_total_size += GPOINTER_TO_UINT (sizep);
     }
 
@@ -2774,8 +2772,8 @@ auto_early_prune_old_deployments (OstreeSysroot *self, GPtrArray *new_deployment
   for (guint i = 0; i < self->deployments->len; i++)
     {
       OstreeDeployment *deployment = self->deployments->pdata[i];
-      const char *bootcsum = ostree_deployment_get_bootcsum (deployment);
-      if (g_hash_table_contains (new_bootcsums, bootcsum))
+      g_autofree char *bootdir = _ostree_deployment_get_bootdir_name (deployment);
+      if (g_hash_table_contains (new_bootdirs, bootdir))
         {
           g_ptr_array_add (common_deployments, deployment);
         }

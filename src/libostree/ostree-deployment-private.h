@@ -64,6 +64,8 @@ struct _OstreeDeployment
 
 void _ostree_deployment_set_bootcsum (OstreeDeployment *self, const char *bootcsum);
 
+char *_ostree_deployment_get_bootdir_name (OstreeDeployment *self);
+
 void _ostree_deployment_set_overlay_initrds (OstreeDeployment *self, char **overlay_initrds);
 
 char **_ostree_deployment_get_overlay_initrds (OstreeDeployment *self);

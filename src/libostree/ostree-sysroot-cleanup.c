@@ -20,6 +20,7 @@
 #include "config.h"
 
 #include "ostree-core-private.h"
+#include "ostree-deployment-private.h"
 #include "ostree-linuxfsutil.h"
 #include "ostree-repo-private.h"
 #include "otcore.h"
@@ -113,32 +114,6 @@ list_all_deployment_directories (OstreeSysroot *self, GPtrArray **out_deployment
 }
 
 gboolean
-_ostree_sysroot_parse_bootdir_name (const char *name, char **out_osname, char **out_csum)
-{
-  const char *lastdash;
-
-  if (out_osname)
-    *out_osname = NULL;
-  if (out_csum)
-    *out_csum = NULL;
-
-  lastdash = strrchr (name, '-');
-
-  if (!lastdash)
-    return FALSE;
-
-  if (!ostree_validate_checksum_string (lastdash + 1, NULL))
-    return FALSE;
-
-  if (out_osname)
-    *out_osname = g_strndup (name, lastdash - name);
-  if (out_csum)
-    *out_csum = g_strdup (lastdash + 1);
-
-  return TRUE;
-}
-
-gboolean
 _ostree_sysroot_list_all_boot_directories (OstreeSysroot *self, char ***out_bootdirs,
                                            GCancellable *cancellable, GError **error)
 {
@@ -166,7 +141,8 @@ _ostree_sysroot_list_all_boot_directories (OstreeSysroot *self, char ***out_boot
       /* Only look at directories ending in -CHECKSUM; nothing else
        * should be in here, but let's be conservative.
        */
-      if (!_ostree_sysroot_parse_bootdir_name (dent->d_name, NULL, NULL))
+      const char *lastdash = strrchr (dent->d_name, '-');
+      if (!lastdash || !ostree_validate_checksum_string (lastdash + 1, NULL))
         continue;
 
       g_ptr_array_add (ret_bootdirs, g_strdup (dent->d_name));
@@ -315,17 +291,16 @@ cleanup_old_deployments (OstreeSysroot *self, GCancellable *cancellable, GError 
 gboolean
 _ostree_sysroot_cleanup_bootfs (OstreeSysroot *self, GCancellable *cancellable, GError **error)
 {
-  /* Load all active bootcsums and overlays referenced by bootloader configuration. */
-  g_autoptr (GHashTable) active_boot_checksums
+  /* Load all active boot directories and overlays referenced by bootloader configuration. */
+  g_autoptr (GHashTable) active_bootdirs
       = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
   g_autoptr (GHashTable) active_overlay_initrds
       = g_hash_table_new (g_str_hash, g_str_equal); /* borrows from deployment's bootconfig */
   for (guint i = 0; i < self->deployments->len; i++)
     {
       OstreeDeployment *deployment = self->deployments->pdata[i];
-      char *bootcsum = g_strdup (ostree_deployment_get_bootcsum (deployment));
       /* Transfer ownership */
-      g_hash_table_replace (active_boot_checksums, bootcsum, bootcsum);
+      g_hash_table_add (active_bootdirs, _ostree_deployment_get_bootdir_name (deployment));
 
       OstreeBootconfigParser *bootconfig = ostree_deployment_get_bootconfig (deployment);
       char **initrds = ostree_bootconfig_parser_get_overlay_initrds (bootconfig);
@@ -346,13 +321,9 @@ _ostree_sysroot_cleanup_bootfs (OstreeSysroot *self, GCancellable *cancellable, 
 
   for (char **it = all_boot_dirs; it && *it; it++)
     {
-      char *bootdir = *it;
-      g_autofree char *bootcsum = NULL;
+      const char *bootdir = *it;
 
-      if (!_ostree_sysroot_parse_bootdir_name (bootdir, NULL, &bootcsum))
-        g_assert_not_reached (); /* checked in _ostree_sysroot_list_all_boot_directories() */
-
-      if (g_hash_table_lookup (active_boot_checksums, bootcsum))
+      if (g_hash_table_contains (active_bootdirs, bootdir))
         continue;
 
       g_autofree char *subpath = g_build_filename ("ostree", bootdir, NULL);
