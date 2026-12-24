@@ -256,4 +256,23 @@ ostree admin finalize-staged
 assert_journal_grep "$cursor" "updating bootloader in two steps"
 increment_step
 
+# Now, check that auto-pruning an undeployed rollback leaves the staged
+# deployment alone.
+rpm-ostree rollback
+unconsume_bootfs_space
+consume_bootfs_space
+rpm-ostree rebase :modkernel2
+staged=$(rpm-ostree status --json | jq -r '.deployments[0]|select(.staged)|.checksum')
+assert_streq "$staged" "$(ostree rev-parse modkernel2)"
+cursor=$(journal_cursor)
+ostree admin undeploy 2
+assert_journal_grep "$cursor" "updating bootloader in two steps"
+assert_bootfs_has_n_bootcsum_dirs 1
+assert_streq "$staged" "$(rpm-ostree status --json | jq -r '.deployments[0]|select(.staged)|.checksum')"
+# and that it can still be finalized
+ostree admin finalize-staged
+assert_streq "$staged" "$(rpm-ostree status --json | jq -r '.deployments[0].checksum')"
+assert_bootfs_has_n_bootcsum_dirs 2
+increment_step
+
 echo "ok bootfs auto-prune"
