@@ -2835,6 +2835,12 @@ ostree_sysroot_write_deployments_with_options (OstreeSysroot *self, GPtrArray *n
   if (!_ostree_sysroot_ensure_boot_fd (self, error))
     return FALSE;
 
+  /* Check this first; pruning reloads the sysroot, which replaces
+   * self->staged_deployment with a new object.
+   */
+  const gboolean retain_staged = self->staged_deployment != NULL && new_deployments->len > 0
+                                 && new_deployments->pdata[0] == self->staged_deployment;
+
   const bool skip_early_prune = (self->opt_flags & OSTREE_SYSROOT_GLOBAL_OPT_NO_EARLY_PRUNE) > 0;
   if (!skip_early_prune && !opts->disable_auto_early_prune
       && !auto_early_prune_old_deployments (self, new_deployments, cancellable, error))
@@ -2849,20 +2855,9 @@ ostree_sysroot_write_deployments_with_options (OstreeSysroot *self, GPtrArray *n
    */
 
   g_autoptr (GPtrArray) new_deployments_copy = g_ptr_array_new ();
-  gboolean removed_staged = (self->staged_deployment != NULL);
+  const gboolean removed_staged = self->staged_deployment != NULL && !retain_staged;
   if (new_deployments->len > 0)
     {
-      OstreeDeployment *first = new_deployments->pdata[0];
-      /* If the first deployment is the staged, we filter it out for now */
-      g_assert (first);
-      if (first == self->staged_deployment)
-        {
-          g_assert (ostree_deployment_is_staged (first));
-
-          /* In this case note staged was retained */
-          removed_staged = FALSE;
-        }
-
       /* Create a copy without any staged deployments */
       for (guint i = 0; i < new_deployments->len; i++)
         {
@@ -2893,7 +2888,9 @@ ostree_sysroot_write_deployments_with_options (OstreeSysroot *self, GPtrArray *n
       self->staged_deployment = NULL;
       g_ptr_array_remove_index (self->deployments, 0);
     }
-  const guint nonstaged_current_len = self->deployments->len - (self->staged_deployment ? 1 : 0);
+  /* If we still have a staged deployment, it's the first one */
+  const guint nonstaged_offset = self->staged_deployment ? 1 : 0;
+  const guint nonstaged_current_len = self->deployments->len - nonstaged_offset;
 
   gboolean removed_soft_reboot_target = (self->soft_reboot_target_deployment != NULL);
   for (guint i = 0; i < new_deployments->len; i++)
@@ -2930,9 +2927,8 @@ ostree_sysroot_write_deployments_with_options (OstreeSysroot *self, GPtrArray *n
       OstreeRepo *repo = ostree_sysroot_repo (self);
       for (guint i = 0; i < new_deployments->len; i++)
         {
-          OstreeDeployment *cur_deploy = self->deployments->pdata[i];
-          if (ostree_deployment_is_staged (cur_deploy))
-            continue;
+          OstreeDeployment *cur_deploy = self->deployments->pdata[nonstaged_offset + i];
+          g_assert (!ostree_deployment_is_staged (cur_deploy));
           OstreeDeployment *new_deploy = new_deployments->pdata[i];
           if (!deployment_bootconfigs_equal (repo, cur_deploy, new_deploy))
             {
